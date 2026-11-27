@@ -1,0 +1,45 @@
+# Configuration used by deploy/compose.yml. Secrets come from environment variables.
+pipeline: demo
+
+source:
+  dsn: "${WALFLOW_PG_DSN:-postgresql://postgres:postgres@postgres:5432/app}"
+  slot: walflow
+  publication: walflow_pub
+  tables: [public.cloud_costs, public.customers]
+  snapshot: initial
+
+checkpoint:
+  type: redis
+  url: "${WALFLOW_REDIS_URL:-redis://redis:6379/0}"
+
+transformers:
+  - type: mask_columns          # downstream systems never see raw emails
+    options:
+      columns: {"public.customers": ["email"]}
+      mode: hash
+      salt: "${WALFLOW_MASK_SALT:-change-me}"
+
+sinks:
+  - name: streams               # consumers read walflow.public.<table> with consumer groups
+    type: redis_stream
+    tables: ["public.*"]
+    options:
+      url: "${WALFLOW_REDIS_URL:-redis://redis:6379/0}"
+      prefix: walflow
+      maxlen: 100000
+  - name: audit-log             # a second, independent sink: durable JSONL audit trail
+    type: file
+    tables: ["public.*"]
+    options:
+      path: /var/lib/walflow/audit.jsonl
+      rotate_mb: 64
+
+api:
+  enabled: true
+  host: 0.0.0.0
+  port: 8080
+  token: "${WALFLOW_API_TOKEN:-dev-token}"
+
+logging:
+  level: INFO
+  json: true

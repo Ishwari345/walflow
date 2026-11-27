@@ -1,0 +1,13 @@
+# Just the infrastructure the integration tests need:
+#     docker compose -f deploy/compose.test.yml up -d
+#     pytest
+# (defaults in tests/conftest.py: Postgres on 5433, Redis on 6380)
+services:
+  postgres:
+    image: postgres:16-alpine
+    command: ["postgres", "-c", "wal_level=logical", "-c", "max_replication_slots=20", "-c", "max_wal_senders=20", "-c", "fsync=off"]
+    environment: {POSTGRES_HOST_AUTH_METHOD: trust}
+    ports: ["5433:5432"]
+  redis:
+    image: redis:7-alpine
+    ports: ["6380:6379"]

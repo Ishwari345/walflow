@@ -1,0 +1,78 @@
+# walflow reference configuration. Every option is shown with its default unless marked (required).
+# Values may reference environment variables:  ${VAR}  or  ${VAR:-default}
+# Any setting can be overridden with WALFLOW_<SECTION>__<KEY>, e.g. WALFLOW_ENGINE__PARTITIONS=16
+
+pipeline: default                  # name; namespaces checkpoint/DLQ keys so pipelines can share a Redis
+
+source:
+  dsn: "${WALFLOW_PG_DSN}"           # (required) postgresql://user:pass@host:5432/db
+  slot: walflow                    # logical replication slot name (one consumer per slot)
+  publication: walflow_pub         # publication that decides which tables are streamed
+  manage_publication: true         # create/alter the publication for you; false = you manage it (least privilege)
+  all_tables: false                # true = FOR ALL TABLES (then `tables` is only used for per-table overrides)
+  tables:                          # (required unless all_tables)
+    - public.orders                #   plain string, or an object with per-table overrides:
+    - name: public.legacy_events
+      key_columns: [event_uuid]    #   row key for ordering/partitioning when there is no primary key
+      replica_identity: full       #   have walflow run ALTER TABLE ... REPLICA IDENTITY FULL (full "before" images)
+  snapshot: initial                # initial = copy existing rows first, then stream | never = stream only
+  snapshot_batch_size: 2000
+
+checkpoint:                        # where walflow remembers snapshot state and schema versions
+  type: redis                      # redis | file | memory
+  url: redis://localhost:6379/0    # for type: redis
+  path: ./walflow-checkpoint.json  # for type: file
+
+engine:
+  partitions: 8                    # parallelism per sink; one key always maps to the same partition (ordering)
+  partition_queue_size: 1000       # bounded queue per partition (backpressure threshold)
+  ingest_queue_batches: 8
+  reader_batch_size: 256
+  checkpoint_interval: 1.0         # seconds between checkpoint saves
+  status_interval: 1.0
+  drain_timeout: 30.0              # max seconds to wait for in-flight events on shutdown / reconnect
+  reconnect_min_delay: 1.0
+  reconnect_max_delay: 30.0
+  monitor_interval: 5.0            # how often to poll Postgres for lag / retained WAL
+
+transformers:                      # applied in order, once per event, before fan-out to sinks
+  - type: table_filter
+    options: {exclude: ["public.audit_*"]}
+  - type: drop_columns
+    options: {columns: {"public.users": ["password_hash"]}}
+  - type: mask_columns             # hash | redact | null
+    options: {columns: {"public.users": ["email", "phone"]}, mode: hash, salt: "${WALFLOW_MASK_SALT:-}"}
+
+sinks:                             # (required) at least one; each has its own queues, retries and circuit breaker
+  - name: webhook-billing
+    type: webhook
+    tables: ["public.orders"]      # fnmatch patterns on schema.table (default ["*"])
+    options: {url: "https://billing.internal/hooks/walflow", secret: "${WEBHOOK_SECRET:-}", timeout: 10}
+    retry:
+      max_attempts: 5
+      base_delay: 0.2
+      max_delay: 30
+      failure_policy: dlq          # dlq = park after max_attempts and keep flowing | block = retry forever (strict order)
+      circuit_failure_threshold: 5
+      circuit_reset_timeout: 10
+  - name: streams
+    type: redis_stream             # one stream per table: <prefix>.<schema>.<table>
+    options: {url: "redis://localhost:6379/0", prefix: walflow, maxlen: 100000, dedupe_ttl: 600}
+  - name: audit
+    type: file                     # JSON lines, fsync'd; rotates by size
+    options: {path: ./audit.jsonl, fsync: true, rotate_mb: 64}
+
+dlq:
+  type: redis                      # redis | memory
+  # url: defaults to checkpoint.url
+  max_len: 100000
+
+api:
+  enabled: true
+  host: 0.0.0.0
+  port: 8080
+  token: "${WALFLOW_API_TOKEN:-}"    # if set, /status /schemas /pause /resume /dlq* require "Authorization: Bearer <token>"
+
+logging:
+  level: INFO
+  json: true                       # false = human-readable console output

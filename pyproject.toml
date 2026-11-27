@@ -1,0 +1,75 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "walflow"
+version = "1.0.0"
+description = "PostgreSQL Change Data Capture engine: logical replication -> ordered, at-least-once event streams."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+dependencies = [
+  "psycopg2-binary>=2.9.9",   # replication protocol transport (blocking, runs in a dedicated thread)
+  "psycopg[binary]>=3.1.18",  # async regular queries: snapshot, catalog, monitoring
+  "redis>=5.0",
+  "fastapi>=0.110",
+  "uvicorn>=0.29",
+  "pydantic>=2.6",
+  "pydantic-settings>=2.2",
+  "pyyaml>=6.0",
+  "prometheus-client>=0.20",
+  "structlog>=24.1",
+  "httpx>=0.27",
+  "orjson>=3.9",
+  "typer>=0.12",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8", "pytest-asyncio>=0.23", "pytest-cov>=5", "hypothesis>=6.100",
+  "ruff>=0.4", "mypy>=1.10", "types-PyYAML", "types-psycopg2", 
+]
+
+[project.scripts]
+walflow = "walflow.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+addopts = "-ra"
+markers = [
+  "integration: needs a real PostgreSQL (wal_level=logical) and Redis",
+  "chaos: kills the engine process mid-stream",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "ASYNC", "SIM", "RUF"]
+ignore = [
+  "B008", "RUF012", "SIM108",
+  "ASYNC109",  # explicit timeout params are an intentional API in wait_ready/drain
+  "ASYNC110",  # short polling loops are intentional (drain, tests)
+  "RUF059", "RUF028",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["E501", "SIM105", "SIM117", "B017", "RUF006", "E731"]
+"benchmarks/**" = ["E501", "ASYNC251"]  # scripts: long SQL strings, sync cleanup
+"examples/**" = ["E501", "SIM105"]
+"src/walflow/source/admin.py" = ["E501"]  # embedded SQL
+"src/walflow/sinks/redis_stream.py" = ["E501"]  # embedded Lua
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+ignore_missing_imports = true
+plugins = ["pydantic.mypy"]

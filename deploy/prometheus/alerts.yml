@@ -1,0 +1,33 @@
+groups:
+  - name: walflow
+    rules:
+      - alert: WalflowStreamDisconnected
+        expr: walflow_reader_connected == 0
+        for: 2m
+        labels: {severity: page}
+        annotations: {summary: "walflow is not connected to the replication stream; Postgres is retaining WAL"}
+      - alert: WalflowReplicationLagHigh
+        expr: walflow_replication_lag_bytes > 256 * 1024 * 1024
+        for: 5m
+        labels: {severity: warn}
+        annotations: {summary: "walflow is more than 256 MiB behind the database"}
+      - alert: WalflowRetainedWalHigh
+        expr: walflow_slot_retained_wal_bytes > 5 * 1024 * 1024 * 1024
+        for: 5m
+        labels: {severity: page}
+        annotations: {summary: "The slot pins over 5 GiB of WAL: the database disk is at risk"}
+      - alert: WalflowDeadLetters
+        expr: walflow_dlq_size > 0
+        for: 1m
+        labels: {severity: warn}
+        annotations: {summary: "Events are parked in the dead-letter queue and need attention"}
+      - alert: WalflowSinkCircuitOpen
+        expr: walflow_circuit_state == 2
+        for: 1m
+        labels: {severity: warn}
+        annotations: {summary: "Circuit breaker open for sink {{ $labels.sink }}"}
+      - alert: WalflowLatencyHigh
+        expr: histogram_quantile(0.99, sum(rate(walflow_end_to_end_latency_seconds_bucket[5m])) by (le, sink)) > 5
+        for: 10m
+        labels: {severity: warn}
+        annotations: {summary: "p99 commit-to-delivery latency above 5s for sink {{ $labels.sink }}"}

@@ -1,0 +1,44 @@
+name: ci
+on: [push, pull_request]
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      - run: pip install -e ".[dev]"
+      - run: ruff check src tests benchmarks examples
+      - run: ruff format --check src tests
+      - run: mypy src
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix: {postgres: ["14", "16"]}
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ["6380:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 5s --health-timeout 3s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12", cache: pip}
+      # GitHub service containers cannot pass server flags, so start Postgres with wal_level=logical ourselves.
+      - name: Start PostgreSQL with logical replication
+        run: |
+          docker run -d --name pg -p 5433:5432 -e POSTGRES_HOST_AUTH_METHOD=trust postgres:${{ matrix.postgres }} \
+            postgres -c wal_level=logical -c max_replication_slots=20 -c max_wal_senders=20 -c fsync=off
+          for i in $(seq 1 30); do docker exec pg pg_isready -U postgres && break; sleep 1; done
+      - run: pip install -e ".[dev]"
+      - run: pytest -q --cov=walflow --cov-report=term-missing:skip-covered
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -f deploy/docker/Dockerfile -t walflow:ci .
+      - run: docker run --rm walflow:ci version
