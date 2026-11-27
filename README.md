@@ -1,204 +1,373 @@
-# walflow
+# ⚡ WALFlow – PostgreSQL Change Data Capture Engine
 
-**A PostgreSQL Change Data Capture engine.** It reads the database's write-ahead log through logical
-replication and turns every committed change into an ordered, deduplicable event stream, delivered
-**at-least-once** to webhooks, Redis Streams or files. Think "a small, readable Debezium" in async Python.
+> A lightweight, asynchronous PostgreSQL Change Data Capture (CDC) engine that reads database changes directly from the **Write-Ahead Log (WAL)** using logical replication and delivers them as ordered, deduplicable event streams to downstream systems.
 
-```
-Postgres WAL ─► replication slot ─► pgoutput decoder ─► transformers ─► per-key partitions ─► sinks
-                       ▲                                                         │
-                       └──────────── ack LSN only after every sink confirmed ◄───┘
-```
+![Python](https://img.shields.io/badge/Python-3.12-blue)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Logical_Replication-336791)
+![Redis](https://img.shields.io/badge/Redis-Streams-red)
+![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688)
+![Docker](https://img.shields.io/badge/Docker-Containerized-2496ED)
+![Prometheus](https://img.shields.io/badge/Prometheus-Monitoring-E6522C)
+![Grafana](https://img.shields.io/badge/Grafana-Dashboard-F46800)
+![License](https://img.shields.io/badge/License-MIT-green)
 
-## Why this exists
+---
 
-Applications that write to a database *and* then update a cache, search index or another service have
-the **dual-write problem**: if the second write fails, the two systems silently diverge. CDC removes it:
-write only to Postgres and let the database's own commit log drive everything downstream. Committed
-changes are guaranteed to appear, in order, exactly because they come from the log.
+# 📌 Overview
 
-## Features
+WALFlow is a PostgreSQL Change Data Capture engine designed to capture database changes in real time without relying on application-level triggers or polling.
 
-| | |
+It uses PostgreSQL **logical replication** to read committed database changes from the Write-Ahead Log (WAL), decodes them using a custom `pgoutput` protocol decoder, and processes them through an asynchronous event-processing pipeline.
+
+The engine delivers change events to multiple downstream sinks, including Redis Streams, webhooks, and files.
+
+WALFlow also incorporates checkpointing, retries, dead-letter queues, backpressure handling, schema evolution support, and monitoring to improve reliability and operational visibility.
+
+Think of it as a small, readable Debezium-style CDC engine built with Python.
+
+---
+
+# ✨ Features
+
+- ⚡ Real-time PostgreSQL change data capture using logical replication
+- 🔍 Custom `pgoutput` protocol decoder
+- 🔄 INSERT, UPDATE, DELETE and TRUNCATE event processing
+- 📦 Asynchronous event-processing pipeline
+- 🚀 Redis Streams, Webhook and File sinks
+- 🔐 Configurable column masking and data transformation
+- 📍 Checkpointing and recovery after interruptions
+- 🔁 Automatic retries with exponential backoff and jitter
+- 🛡️ Per-sink circuit breakers and dead-letter queues
+- ⚖️ Bounded queues and backpressure handling
+- 🔀 Per-row-key event ordering with parallel processing
+- 📸 Consistent initial snapshot support
+- 🧬 Schema evolution tracking and versioning
+- 📊 Prometheus metrics and Grafana dashboards
+- 🌐 FastAPI-based health, readiness and administration endpoints
+- 🐳 Docker Compose-based deployment
+
+---
+
+# 🛠️ Tech Stack
+
+| Technology | Purpose |
 |---|---|
-| **Correctness** | At-least-once delivery. The slot position is acknowledged only after every sink confirmed (or the event is safely in the DLQ). Verified with a `kill -9` chaos test. |
-| **Ordering** | Strictly ordered *per row key* (hash-partitioned workers), parallel across keys. |
-| **Idempotency** | Deterministic event ids (`<commit LSN>:<index>`); Redis sink de-duplicates atomically; webhook carries an idempotency header. |
-| **Snapshot → stream handoff** | Consistent initial copy via an exported slot snapshot: no gaps, no overlap. Proven by a test that writes concurrently. |
-| **Own `pgoutput` decoder** | Parses the binary logical-replication protocol directly (insert / update / delete / truncate, TOAST, schema changes). |
-| **Resilience** | Exponential backoff + jitter, per-sink circuit breaker, poison-message isolation, dead-letter queue with replay, automatic reconnect. |
-| **Backpressure** | Bounded queues: a slow sink slows the reader instead of exhausting memory. |
-| **Schema evolution** | `ALTER TABLE` mid-stream is handled; every event carries a persisted `schema_version`. |
-| **Operable** | Prometheus metrics (lag, retained WAL, latency, DLQ), health/readiness, pause/resume, Grafana dashboard, alert rules, graceful shutdown. |
-| **Extensible** | Sinks, transformers, checkpoint and DLQ stores are small interfaces with a plugin registry. |
-| **Privacy** | Built-in column masking (HMAC hash / redact / null) and column dropping. |
+| Python | Core programming language |
+| PostgreSQL | Source database |
+| Logical Replication / WAL | Change data capture |
+| pgoutput | Logical replication protocol |
+| Redis Streams | Event streaming and checkpoint storage |
+| FastAPI | Admin API |
+| asyncio | Asynchronous event processing |
+| Docker | Containerization |
+| Prometheus | Metrics collection |
+| Grafana | Monitoring and visualization |
+| Pydantic | Configuration validation |
+| Pytest | Automated testing |
+| Ruff / MyPy | Code quality and static type checking |
 
-## Quick start (Docker)
+---
+
+# 🏗️ System Architecture
+
+WALFlow follows a modular architecture that separates database change capture, event decoding, transformation, processing and delivery.
+
+```text
+             PostgreSQL Database
+                      |
+                      ▼
+              Write-Ahead Log
+                      |
+                      ▼
+              Logical Replication
+                      |
+                      ▼
+                WAL Reader
+                      |
+                      ▼
+              pgoutput Decoder
+                      |
+                      ▼
+                Transformers
+              (Filter / Mask)
+                      |
+                      ▼
+             Partition Dispatcher
+                      |
+             ┌────────┼────────┐
+             ▼        ▼        ▼
+          Worker   Worker   Worker
+             |        |        |
+             ▼        ▼        ▼
+          Redis    Webhook    File
+          Streams
+             |
+             ▼
+       Downstream Consumers
+
+       Checkpoint & Acknowledgement
+       Monitoring & Admin API
+```
+
+---
+
+# 🔄 Event Processing Workflow
+
+1. **WAL Reading:** Connects to PostgreSQL through logical replication and reads committed changes from the WAL.
+2. **Decoding:** The custom `pgoutput` decoder converts replication messages into structured database events.
+3. **Transformation:** Events pass through configurable transformers for filtering, masking and column removal.
+4. **Partitioning:** Events are distributed into hash-based partitions to preserve per-row-key ordering.
+5. **Asynchronous Delivery:** Workers deliver events to configured sinks with retry and failure-handling mechanisms.
+6. **Acknowledgement:** The acknowledgement tracker advances the replication position only after the required sink acknowledgements or configured DLQ handling.
+7. **Checkpointing:** Progress is checkpointed to support recovery after interruptions.
+
+---
+
+# 📂 Project Structure
+
+```text
+walflow/
+│
+├── src/
+│   └── walflow/
+│       ├── api/             # FastAPI administration endpoints
+│       ├── checkpoint/      # Checkpoint storage
+│       ├── core/            # Events, interfaces and LSN utilities
+│       ├── dlq/             # Dead-letter queue
+│       ├── observability/   # Metrics and logging
+│       ├── pipeline/        # Dispatcher, acknowledgement and processing
+│       ├── sinks/           # Redis, webhook and file sinks
+│       └── source/          # WAL reader, decoder and snapshot
+│
+├── config/                  # Example configuration
+├── deploy/                  # Docker, PostgreSQL and monitoring setup
+├── docs/                    # Architecture and technical documentation
+├── examples/                # FinOps demo and webhook receiver
+├── benchmarks/              # Performance benchmarks
+├── scripts/                 # Local infrastructure scripts
+├── tests/
+│   ├── unit/
+│   ├── integration/
+│   └── chaos/
+│
+├── .github/workflows/       # GitHub Actions CI
+├── pyproject.toml
+├── Makefile
+├── Dockerfile
+├── CHANGELOG.md
+└── README.md
+```
+
+---
+
+# 🚀 Getting Started
+
+## Prerequisites
+
+- Docker
+- Docker Compose
+- Git
+
+## Clone Repository
+
+```bash
+git clone https://github.com/Ishwari345/walflow.git
+cd walflow
+```
+
+## Start WALFlow
 
 ```bash
 docker compose -f deploy/compose.yml --profile demo up --build
 ```
 
-This starts Postgres (`wal_level=logical`), Redis, walflow, Prometheus and Grafana, plus a demo that
-streams cloud-cost rows and flags anomalies.
+This starts the PostgreSQL database, Redis, WALFlow engine, Prometheus, Grafana and demo services.
 
-- Grafana: <http://localhost:3000> (dashboard "walflow overview")
-- walflow API: <http://localhost:8080/status> (header `Authorization: Bearer dev-token`)
-- See the stream: `docker compose -f deploy/compose.yml logs -f demo-consumer`
+## Access Services
 
-Produce your own changes:
+| Service | URL |
+|---|---|
+| WALFlow API | http://localhost:8080 |
+| API Documentation | http://localhost:8080/docs |
+| Health Endpoint | http://localhost:8080/health |
+| Prometheus | http://localhost:9090 |
+| Grafana | http://localhost:3000 |
+
+## Generate Database Changes
+
+Run an UPDATE operation:
 
 ```bash
-docker compose -f deploy/compose.yml exec postgres psql -U postgres app \
+docker compose -f deploy/compose.yml exec postgres \
+  psql -U postgres app \
   -c "UPDATE customers SET plan='enterprise' WHERE id=2"
-docker compose -f deploy/compose.yml exec redis redis-cli XREVRANGE walflow.public.customers + - COUNT 1
 ```
 
-## Quick start (local, no Docker)
+Inspect the resulting event in Redis Streams:
 
 ```bash
-pip install -e ".[dev]"
-scripts/local-infra.sh start          # throwaway Postgres (wal_level=logical) on :5433 + Redis on :6380
-cp config/walflow.example.yaml walflow.yaml   # edit source.dsn, tables, sinks
-walflow check -c walflow.yaml         # preflight: tells you exactly what is missing in Postgres
-walflow run   -c walflow.yaml
+docker compose -f deploy/compose.yml exec redis \
+  redis-cli XREVRANGE walflow.public.customers + - COUNT 5
 ```
 
-Your Postgres needs `wal_level=logical`, a role with `REPLICATION`, and a primary key (or a configured
-`key_columns` + `REPLICA IDENTITY FULL`) on every captured table. `walflow check` verifies all of it.
+You can observe the captured database changes in the Redis event stream.
 
-## Event format
+---
 
-```json
-{
-  "id": "0/16B3A58:3",
-  "op": "u",
-  "source": {"schema": "public", "table": "orders", "lsn": "0/16B3A58", "txid": 7421,
-             "commit_ts": "2026-11-22T14:23:10.512+00:00", "snapshot": false},
-  "key": {"id": 42},
-  "before": {"id": 42, "status": "new"},
-  "after":  {"id": 42, "status": "paid", "total": "99.50"},
-  "unchanged": [],
-  "schema_version": 2,
-  "ts_ms": 1795400000000
-}
-```
+# 📊 Monitoring & Observability
 
-`op`: `c` create, `u` update, `d` delete, `r` snapshot read, `t` truncate. `before` is the old row when the
-table has `REPLICA IDENTITY FULL`, otherwise only the old key (or nothing). `numeric` values are strings
-(no precision loss); `unchanged` lists TOASTed columns an UPDATE did not touch (their values are not in
-the log). Consumers should treat `id` as an idempotency key.
+WALFlow integrates Prometheus and Grafana to provide operational visibility into the CDC pipeline.
 
-## Delivery guarantees
+Monitoring includes:
 
-| Property | Guarantee |
-|---|---|
-| Delivery | **At-least-once.** After a crash some events are redelivered, never lost. |
-| Duplicates | Same event => same `id`. Redis sink drops repeats; others should de-duplicate by `id`. |
-| Ordering | Per row key, in commit order. Not across different keys or tables. |
-| Transactions | Events of one transaction share a commit LSN; seq gives their order. Only committed data is ever sent. |
-| Poison events | Isolated and dead-lettered (`failure_policy: dlq`), or retried forever (`block`) to keep strict order. |
+- Replication lag
+- WAL retention
+- Event throughput
+- Processing latency
+- Queue depth
+- Delivery failures
+- Retries and dead-letter queue metrics
 
-Full reasoning, including the failure matrix: [docs/DELIVERY_GUARANTEES.md](docs/DELIVERY_GUARANTEES.md).
+Grafana provides dashboards for monitoring the engine and its processing pipeline.
 
-## Architecture in one minute
+---
 
-1. A **reader thread** (psycopg2, blocking) streams `pgoutput` messages and feeds the asyncio loop through a bounded queue.
-2. The **decoder** turns bytes into `Begin / Event / Commit` items, tracking relation schemas and versions.
-3. **Transformers** filter, drop or mask columns.
-4. Each **sink pipeline** hash-partitions events by key into bounded queues; one worker per partition delivers in order with retries.
-5. The **ack tracker** keeps transactions in commit order and computes the highest LSN for which *everything* before it is delivered.
-6. That LSN is sent back to Postgres (so it can recycle WAL) and checkpointed.
+# 🛡️ Reliability & Delivery Guarantees
 
-Details and diagrams: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Why each choice was made: [docs/DESIGN_DECISIONS.md](docs/DESIGN_DECISIONS.md).
+WALFlow uses an **at-least-once delivery model** with deterministic event identifiers.
 
-## Configuration
+Key mechanisms include:
 
-One YAML file plus `WALFLOW_*` environment overrides. The fully commented reference is
-[config/walflow.example.yaml](config/walflow.example.yaml). Minimal example:
+- Checkpoint-based recovery
+- Transaction-aware acknowledgement tracking
+- Per-row-key ordering
+- Redis sink deduplication
+- Retry with exponential backoff
+- Circuit breakers
+- Dead-letter queue and replay
+- Bounded queues for backpressure management
 
-```yaml
-source:
-  dsn: "${WALFLOW_PG_DSN}"
-  tables: [public.orders, public.customers]
-checkpoint: {type: redis, url: "redis://localhost:6379/0"}
-transformers:
-  - {type: mask_columns, options: {columns: {"public.customers": ["email"]}, mode: hash, salt: "${SALT}"}}
-sinks:
-  - {name: hooks, type: webhook, tables: ["public.orders"], options: {url: "https://example.com/hook", secret: "${SECRET}"}}
-  - {name: streams, type: redis_stream, options: {url: "redis://localhost:6379/0"}}
-```
+The engine has also been tested with process interruption and recovery scenarios, including changes made while the engine was offline.
 
-## CLI and admin API
+**Note:** Delivery guarantees depend on the configured sinks, checkpoint state, PostgreSQL WAL retention and operational assumptions. At-least-once delivery can involve duplicate events; downstream consumers should use event IDs for idempotency.
 
-```
-walflow run -c walflow.yaml [--resnapshot]   start streaming
-walflow check -c walflow.yaml                preflight the source database
-walflow drop-slot -c walflow.yaml            drop the slot (stops WAL retention)
-walflow show-config -c walflow.yaml          effective config, secrets redacted
-```
+---
 
-`GET /health` `GET /ready` `GET /metrics` `GET /status` `GET /schemas` `POST /pause` `POST /resume`
-`GET /dlq` `POST /dlq/replay` `POST /dlq/purge` (all but the first three require the bearer token when one is configured).
+# 🧪 Testing
 
-## Testing
+WALFlow includes unit, integration and chaos test suites.
+
+Testing covers:
+
+- Custom `pgoutput` protocol decoding
+- Event acknowledgement and ordering
+- Configuration validation
+- Sink delivery and failure handling
+- Checkpoint and DLQ behavior
+- PostgreSQL integration
+- Snapshot and schema-related scenarios
+- Crash recovery
+
+Run the test suite:
 
 ```bash
-scripts/local-infra.sh start     # or: docker compose -f deploy/compose.test.yml up -d
-pytest                            # 120+ tests: unit, integration (real Postgres + Redis), chaos
-ruff check . && mypy src          # lint and strict typing
+pytest
 ```
 
-- **Protocol tests** build raw `pgoutput` bytes per the PostgreSQL spec and check the decoder.
-- **Property-based tests** (Hypothesis) check the ack tracker under random acknowledgement orders.
-- **Integration tests** run the real engine against real Postgres and Redis: DDL mid-stream, TOAST, replica identity, truncate, reconnect after the walsender is killed, backpressure, lost slot, interrupted snapshot.
-- **The snapshot handoff test** writes concurrently during the snapshot and asserts that folding all events reproduces the table exactly.
-- **The chaos test** `kill -9`s the engine repeatedly under write load and asserts nothing is lost. It was validated by *mutation*: with the ack logic deliberately broken, it fails.
+Run code quality checks:
 
-Details: [docs/TESTING.md](docs/TESTING.md).
-
-## Performance
-
-Measured on a **single shared vCPU** (Postgres, Redis and walflow on the same machine), Python 3.12:
-
-| Scenario | Result |
-|---|---|
-| Backlog drain, null sink, 100-row transactions | ~54,000 events/s |
-| Backlog drain, null sink, 1-row transactions | ~33,000 events/s |
-| Backlog drain, Redis Streams sink (atomic dedupe) | ~15,800 events/s |
-| Steady 200 commits/s, commit → sink ack | p50 0.5 ms, p95 0.7 ms, p99 1.2 ms |
-
-These are localhost numbers with no network latency, shown to characterise the engine, not to promise
-production figures. Method and caveats: [docs/BENCHMARKS.md](docs/BENCHMARKS.md). Reproduce with `python benchmarks/bench.py`.
-
-## Limitations (honest list)
-
-- **One consumer per slot**, no built-in HA/leader election. Run one instance per slot; use your orchestrator for restarts.
-- **Single process** (Python GIL). Scale out by running several pipelines on disjoint table sets / slots.
-- **Initial snapshot is not resumable**: an interrupted snapshot restarts from scratch (detected automatically). A re-snapshot means consumers must treat `r` events as upserts and may need to clear state.
-- **No replay from an arbitrary LSN**: once an LSN is acknowledged, Postgres discards that WAL. DLQ replay exists; event-log replay is a roadmap item (retain a Redis Stream and re-read it).
-- **DDL is not emitted as events**, only reflected in `schema_version` and in the changed columns.
-- **Logical decoding limits**: only committed, row-level changes of captured tables; sequences and large objects are not replicated.
-- **Postgres failover**: logical slots are not copied to standbys before PostgreSQL 17 (and need the `failover` option there, which walflow does not set). After a failover, re-snapshot.
-- A transaction is sent by Postgres only after it commits (protocol v1), so extremely large transactions add latency and server-side memory/disk (`logical_decoding_work_mem`).
-
-## Project layout
-
-```
-src/walflow/
-  core/        event model, LSN helpers, errors, the four extension interfaces
-  source/      pgoutput decoder, schema registry, replication reader, snapshotter, slot + admin ops
-  pipeline/    ack tracker, per-sink dispatcher, resilience (backoff/breaker), transformers, engine
-  sinks/       webhook, redis_stream, file, memory/null + registry
-  checkpoint/  redis, file, memory          dlq/  redis, memory
-  api/         FastAPI admin app            observability/  metrics, logging
-  config.py    pydantic settings            cli.py          typer CLI
-tests/         unit/  integration/  chaos/
-deploy/        Dockerfile, compose, Prometheus rules, Grafana dashboard
-docs/          architecture, guarantees, decisions, operations, deployment, testing, benchmarks, interview guide
-examples/      FinOps anomaly demo, signature-verifying webhook receiver
+```bash
+ruff check .
+mypy src
 ```
 
-## License
+---
 
-MIT
+# ⚡ Performance
+
+WALFlow includes a benchmark suite for evaluating event-processing throughput and delivery latency.
+
+| Scenario | Measured Result |
+|---|---:|
+| Backlog drain – Null sink, 100-row transactions | ~54,000 events/sec |
+| Backlog drain – Null sink, 1-row transactions | ~33,000 events/sec |
+| Backlog drain – Redis Streams sink | ~15,800 events/sec |
+| Steady 200 commits/sec – p50 latency | 0.5 ms |
+| Steady 200 commits/sec – p95 latency | 0.7 ms |
+| Steady 200 commits/sec – p99 latency | 1.2 ms |
+
+*Measurements are from a shared single-vCPU environment with PostgreSQL, Redis and WALFlow running on the same machine. These are benchmark results, not production performance guarantees.*
+
+Reproduce benchmarks:
+
+```bash
+python benchmarks/bench.py
+```
+
+---
+
+# ⚠️ Current Limitations
+
+- One active consumer per replication slot; no built-in leader election.
+- Single-process architecture.
+- Interrupted initial snapshots restart from the beginning.
+- No arbitrary historical replay from an acknowledged LSN.
+- DDL changes are reflected through schema tracking rather than emitted as separate DDL events.
+- PostgreSQL logical replication captures supported row-level changes, not sequences or large objects.
+- PostgreSQL failover requires additional handling of logical replication slots.
+
+---
+
+# 🎯 Applications
+
+- Real-time database synchronization
+- Cache and search-index updates
+- Event-driven application architectures
+- Data pipeline integration
+- Database change monitoring
+- Audit and downstream event processing
+- Microservice data synchronization
+
+---
+
+# 🔮 Future Enhancements
+
+- High availability and leader election
+- Distributed processing
+- Historical event replay
+- Resumable snapshots
+- Additional event sinks
+- Enhanced deployment and orchestration support
+
+---
+
+# 📚 Documentation
+
+For a deeper understanding of WALFlow, explore:
+
+- [Architecture](docs/ARCHITECTURE.md)
+- [Delivery Guarantees](docs/DELIVERY_GUARANTEES.md)
+- [Design Decisions](docs/DESIGN_DECISIONS.md)
+- [Deployment Guide](docs/DEPLOYMENT.md)
+- [Operations Guide](docs/OPERATIONS.md)
+- [Testing Guide](docs/TESTING.md)
+- [Benchmark Details](docs/BENCHMARKS.md)
+- [Interview Guide](docs/INTERVIEW_GUIDE.md)
+
+---
+
+# 👨‍💻 Author
+
+**Ishwari Bagewadi**
+
+Information Science Engineering Student
+
+---
+
+# 📜 License
+
+This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
+
+---
+
+⭐ If you find WALFlow interesting, consider giving the repository a star!
