@@ -369,5 +369,3 @@ Information Science Engineering Student
 This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
 
 ---
-
-⭐ If you find WALFlow interesting, consider giving the repository a star!
